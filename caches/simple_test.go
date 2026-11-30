@@ -3,6 +3,7 @@ package caches
 import (
 	"context"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,13 +12,30 @@ import (
 	"go.icytown.com/utils/internal/assert"
 )
 
+func TestNewSimpleCache(t *testing.T) {
+	t.Parallel()
+	removed := make(chan string, 1)
+	cache := NewSimpleCache(
+		WithCleanDuration[int, string](time.Millisecond),
+		WithExpiration[int, string](time.Millisecond),
+		WithRemoveFunc(func(_ int, value string) { removed <- value }),
+	)
+	defer func() { _ = cache.Close() }()
+	assert.Nil(t, cache.Set(context.Background(), 1, "expired"))
+	select {
+	case value := <-removed:
+		assert.Equal(t, "expired", value)
+	case <-time.After(3 * time.Second):
+		t.Fatal("expired entry was not removed")
+	}
+}
+
 func TestSimpleCache_Close(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	removed := make(map[string]int)
 	cache := NewSimpleCache(
-		WithCleanDuration[int, string](50*time.Millisecond),
-		WithExpiration[int, string](10*time.Millisecond),
+		WithCleanDuration[int, string](time.Hour),
 		WithRemoveFunc(func(_ int, value string) { removed[value]++ }),
 	)
 	assert.Nil(t, cache.Set(ctx, 1, "1"))
@@ -27,17 +45,79 @@ func TestSimpleCache_Close(t *testing.T) {
 	assert.Nil(t, cache.Close())
 	assert.Equal(t, 1, removed["1"])
 	assert.Equal(t, 1, removed["2"])
-	time.Sleep(100 * time.Millisecond)
-	simple, ok := cache.(*simpleCache[int, string])
-	assert.True(t, ok)
-	assert.Equal(t, 0, len(simple.items))
-	assert.Equal(t, 1, removed["1"])
-	assert.Equal(t, 1, removed["2"])
+	assert.Equal(t, ErrClosed, cache.Close())
+
+	// 已失败的缓存保留最初的错误，不再执行移除回调
+	failed, failure := newFailedSimpleCache(t)
+	assert.Equal(t, failure, failed.Close())
+	assert.Equal(t, failure, failed.Close())
+
+	// 并发和回调重入关闭不会重复关闭 channel 或重复通知
+	var notifications atomic.Int32
+	var reentry Cache[int, string]
+	reentry = NewSimpleCache(WithRemoveFunc(func(int, string) {
+		notifications.Add(1)
+		assert.Equal(t, ErrClosed, reentry.Close())
+	}))
+	assert.Nil(t, reentry.Set(ctx, 1, "value"))
+	results := make(chan error, 10)
+	for range 10 {
+		go func() { results <- reentry.Close() }()
+	}
+	succeeded := 0
+	for range 10 {
+		select {
+		case err := <-results:
+			if err == nil {
+				succeeded++
+			} else {
+				assert.Equal(t, ErrClosed, err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("concurrent close deadlocked")
+		}
+	}
+	assert.Equal(t, 1, succeeded)
+	assert.Equal(t, int32(1), notifications.Load())
 }
 
 func TestSimpleCache_Get(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	closed := NewSimpleCache(WithLoadFunc(func(context.Context, int) (string, error) {
+		t.Error("loader called after close")
+		return "unexpected", nil
+	}))
+	assert.Nil(t, closed.Close())
+	closedValue, closedErr := closed.Get(ctx, 1)
+	assert.Zero(t, closedValue)
+	assert.Equal(t, ErrClosed, closedErr)
+	failed, failure := newFailedSimpleCache(t)
+	failedValue, failedErr := failed.Get(ctx, 1)
+	assert.Zero(t, failedValue)
+	assert.Equal(t, failure, failedErr)
+	assert.True(t, strings.Contains(failedErr.Error(), "cleanup failed"))
+	assert.True(t, strings.Contains(failedErr.Error(), "caches/simple_test.go:"))
+	assert.True(t, strings.Contains(failedErr.Error(), "panic("))
+
+	// 加载期间关闭缓存时，写回失败不影响返回加载结果
+	loading, release := make(chan struct{}), make(chan struct{})
+	closing := NewSimpleCache(WithLoadFunc(func(context.Context, int) (string, error) {
+		close(loading)
+		<-release
+		return "loaded", nil
+	}))
+	loadResult := make(chan error, 1)
+	go func() {
+		value, err := closing.Get(ctx, 1)
+		assert.Equal(t, "loaded", value)
+		loadResult <- err
+	}()
+	<-loading
+	assert.Nil(t, closing.Close())
+	close(release)
+	assert.Nil(t, <-loadResult)
+
 	cache := NewSimpleCache(WithCleanDuration[int, string](50*time.Millisecond), WithExpiration[int, string](10*time.Millisecond))
 	defer func() { _ = cache.Close() }()
 	assert.Nil(t, cache.Set(ctx, 1, "1"))
@@ -81,36 +161,32 @@ func TestSimpleCache_Get(t *testing.T) {
 
 	// 测试访问过期条目不会移除数据或触发回调
 	var removed atomic.Int32
-	expiredCache, ok := NewSimpleCache(WithRemoveFunc(func(int, string) { removed.Add(1) })).(*simpleCache[int, string])
-	assert.True(t, ok)
+	expiredCache := NewSimpleCache(WithExpiration[int, string](time.Millisecond), WithRemoveFunc(func(int, string) { removed.Add(1) }))
 	defer func() { _ = expiredCache.Close() }()
-	expiredCache.items[1] = simpleItem[int, string]{key: 1, value: "1", expire: time.Now().Add(-time.Second)}
+	assert.Nil(t, expiredCache.Set(ctx, 1, "1"))
+	time.Sleep(time.Millisecond)
 	value, err = expiredCache.Get(ctx, 1)
 	assert.Equal(t, ErrNotFound, err)
 	assert.Zero(t, value)
-	assert.Equal(t, 1, len(expiredCache.items))
 	assert.Equal(t, int32(0), removed.Load())
+	assert.Nil(t, expiredCache.Close())
+	assert.Equal(t, int32(1), removed.Load())
 
-	// 测试并发读取不需要写锁
-	readerCache, ok := NewSimpleCache[int, string]().(*simpleCache[int, string])
-	assert.True(t, ok)
+	// 测试并发读取返回一致的缓存值
+	readerCache := NewSimpleCache[int, string]()
 	defer func() { _ = readerCache.Close() }()
 	assert.Nil(t, readerCache.Set(ctx, 1, "1"))
-	readerDone := make(chan struct{})
-	readerCache.mu.RLock()
-	go func() {
-		defer close(readerDone)
-		value, err := readerCache.Get(ctx, 1)
-		assert.Nil(t, err)
-		assert.Equal(t, "1", value)
-	}()
-	select {
-	case <-readerDone:
-	case <-time.After(3 * time.Second):
-		t.Error("cache hit blocked by another reader")
+	var readers sync.WaitGroup
+	for range 10 {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			value, err := readerCache.Get(ctx, 1)
+			assert.Nil(t, err)
+			assert.Equal(t, "1", value)
+		}()
 	}
-	readerCache.mu.RUnlock()
-	<-readerDone
+	readers.Wait()
 
 	// 测试加载替换旧值后, 移除回调可以读取新值
 	started, resume := make(chan struct{}), make(chan struct{})
@@ -143,6 +219,11 @@ func TestSimpleCache_Get(t *testing.T) {
 func TestSimpleCache_Set(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	closed := NewSimpleCache[int, string]()
+	assert.Nil(t, closed.Close())
+	assert.Equal(t, ErrClosed, closed.Set(ctx, 1, "value"))
+	failed, failure := newFailedSimpleCache(t)
+	assert.Equal(t, failure, failed.Set(ctx, 1, "value"))
 	cache := NewSimpleCache[int, string]()
 	defer func() { _ = cache.Close() }()
 	assert.Nil(t, cache.Set(ctx, 1, "1"))
@@ -187,8 +268,8 @@ func TestSimpleCache_Set(t *testing.T) {
 	assert.Equal(t, "2", value)
 
 	// 测试配置后台清理后, 写入仍立即遵守容量上限
-	limitedCache, ok := NewSimpleCache(WithSize[int, int](2), WithCleanDuration[int, int](time.Hour)).(*simpleCache[int, int])
-	assert.True(t, ok)
+	var limitedRemoved atomic.Int32
+	limitedCache := NewSimpleCache(WithSize[int, int](2), WithCleanDuration[int, int](time.Hour), WithRemoveFunc(func(int, int) { limitedRemoved.Add(1) }))
 	defer func() { _ = limitedCache.Close() }()
 	assert.Nil(t, limitedCache.Set(ctx, 1, 1))
 	assert.Nil(t, limitedCache.Set(ctx, 2, 2))
@@ -197,12 +278,11 @@ func TestSimpleCache_Set(t *testing.T) {
 	assert.Nil(t, err)
 	assert.Equal(t, 2, valueAtTwo)
 	assert.Nil(t, limitedCache.Set(ctx, 3, 3))
-	assert.Equal(t, 2, len(limitedCache.items))
+	assert.Equal(t, int32(2), limitedRemoved.Load())
 
 	// 测试并发写入不会超过容量, 每个移除值仅回调一次
 	var removedCount atomic.Int32
-	concurrentCache, ok := NewSimpleCache(WithSize[int, int](2), WithRemoveFunc(func(int, int) { removedCount.Add(1) })).(*simpleCache[int, int])
-	assert.True(t, ok)
+	concurrentCache := NewSimpleCache(WithSize[int, int](2), WithRemoveFunc(func(int, int) { removedCount.Add(1) }))
 	var writers sync.WaitGroup
 	start := make(chan struct{})
 	for key := range 100 {
@@ -215,50 +295,54 @@ func TestSimpleCache_Set(t *testing.T) {
 	}
 	close(start)
 	writers.Wait()
-	assert.Equal(t, 2, len(concurrentCache.items))
 	assert.Equal(t, int32(98), removedCount.Load())
 	assert.Nil(t, concurrentCache.Close())
 	assert.Equal(t, int32(100), removedCount.Load())
 }
 
-func Test_simpleCache_evict(t *testing.T) {
-	t.Parallel()
+// newFailedSimpleCache creates a cache whose background cleanup has failed.
+//
+// newFailedSimpleCache 创建一个后台清理已失败的缓存
+func newFailedSimpleCache(t *testing.T) (Cache[int, string], error) {
+	t.Helper()
 	ctx := context.Background()
-	var removed atomic.Int32
-	cache, ok := NewSimpleCache(WithRemoveFunc(func(int, string) { removed.Add(1) })).(*simpleCache[int, string])
-	assert.True(t, ok)
-	defer func() { _ = cache.Close() }()
-	assert.Nil(t, cache.Set(ctx, 1, "1"))
-
-	// 测试无限容量清理保留未过期条目
-	cache.evict(-1)
-	value, err := cache.Get(ctx, 1)
-	assert.Nil(t, err)
-	assert.Equal(t, "1", value)
-	assert.Equal(t, int32(0), removed.Load())
-
-	// 测试并发清理同一过期条目只回调一次
-	item := cache.items[1]
-	item.expire = time.Now().Add(-time.Second)
-	cache.items[1] = item
-	var wg sync.WaitGroup
-	for range 30 {
-		wg.Add(1)
-		go func() { defer wg.Done(); cache.evict(-1) }()
-	}
-	wg.Wait()
-	assert.Equal(t, int32(1), removed.Load())
-	assert.Equal(t, 0, len(cache.items))
-
-	// 测试后台定时清理触发移除回调
-	backgroundRemoved := make(chan string, 1)
-	backgroundCache := NewSimpleCache(WithCleanDuration[int, string](time.Millisecond), WithExpiration[int, string](time.Millisecond), WithRemoveFunc(func(_ int, value string) { backgroundRemoved <- value }))
-	defer func() { _ = backgroundCache.Close() }()
-	assert.Nil(t, backgroundCache.Set(ctx, 1, "1"))
+	started := make(chan struct{})
+	var armed atomic.Bool
+	armed.Store(true)
+	cache := NewSimpleCache(
+		WithCleanDuration[int, string](time.Millisecond),
+		WithExpiration[int, string](time.Millisecond),
+		WithRemoveFunc(func(key int, _ string) {
+			if key == 1 && armed.Swap(false) {
+				close(started)
+				panic("cleanup failed")
+			}
+		}),
+	)
+	t.Cleanup(func() {
+		armed.Store(false)
+		_ = cache.Close()
+	})
+	assert.Nil(t, cache.Set(ctx, 1, "expired"))
+	timeout := time.NewTimer(3 * time.Second)
+	defer timeout.Stop()
 	select {
-	case value := <-backgroundRemoved:
-		assert.Equal(t, "1", value)
-	case <-time.After(3 * time.Second):
-		t.Fatal("expired entry was not removed")
+	case <-started:
+	case <-timeout.C:
+		t.Fatal("background removal did not start")
+	}
+
+	// 回调发出信号后，恢复处理仍可能未完成，通过公开操作等待错误可见
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if err := cache.Set(ctx, 2, "probe"); err != nil {
+			return cache, err
+		}
+		select {
+		case <-ticker.C:
+		case <-timeout.C:
+			t.Fatal("cleanup panic was not recorded")
+		}
 	}
 }

@@ -9,6 +9,11 @@ import (
 )
 
 var (
+	// ErrClosed is returned when an operation uses a closed cache.
+	//
+	// ErrClosed 表示操作使用了已关闭的缓存
+	ErrClosed = errors.New("cache is closed")
+
 	// ErrNotFound is the error returned when item not found in cache.
 	//
 	// 当缓存中找不到数据时返回的错误.

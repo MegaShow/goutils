@@ -29,6 +29,7 @@ GoUtils provides the following utility packages.
 
 | Package | Functions or Data Structures |
 | -- | -- |
+| uconc | Go |
 | ucond | If, IfFunc, Must(0-4), Not |
 | ucrypto | MD5Hex, SHA1Hex, SHA256Hex, SHA512Hex |
 | umath | CeilFloat, FloorFloat, RoundFloat |
