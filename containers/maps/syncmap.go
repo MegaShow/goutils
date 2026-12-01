@@ -17,15 +17,23 @@ func (m *SyncMap[K, V]) Clear() {
 }
 
 // CompareAndDelete deletes the entry for key if its value is equal to oldValue.
+// oldValue must be comparable, including its dynamic contents when V is an interface;
+// otherwise, comparison may panic, as with sync.Map.CompareAndDelete.
 //
 // 删除对应键值如果值和给定的 oldValue 变量相等
+// oldValue 必须可比较，V 为接口时也包括其动态内容
+// 否则比较可能 panic，与 sync.Map.CompareAndDelete 一致
 func (m *SyncMap[K, V]) CompareAndDelete(key K, oldValue V) (deleted bool) {
 	return m.items.CompareAndDelete(key, oldValue)
 }
 
 // CompareAndSwap swaps the old and new values for key if the value stored in the map is equal to oldValue.
+// oldValue must be comparable, including its dynamic contents when V is an interface;
+// otherwise, comparison may panic, as with sync.Map.CompareAndSwap. newValue need not be comparable.
 //
 // 交换指定键的新旧值如果存储的旧值和给定的 oldValue 变量相等
+// oldValue 必须可比较，V 为接口时也包括其动态内容
+// 否则比较可能 panic，与 sync.Map.CompareAndSwap 一致，newValue 无需可比较
 func (m *SyncMap[K, V]) CompareAndSwap(key K, oldValue, newValue V) bool {
 	return m.items.CompareAndSwap(key, oldValue, newValue)
 }

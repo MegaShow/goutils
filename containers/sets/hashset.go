@@ -88,20 +88,21 @@ func (s *HashSet[T]) MarshalJSON() ([]byte, error) {
 	return json.Marshal(values)
 }
 
-// UnmarshalJSON unmarshal json bytes to set.
+// UnmarshalJSON replaces the set with the JSON array's elements; null produces an empty set.
+// If decoding fails, the set is unchanged.
 //
-// 反序列化集合.
+// UnmarshalJSON 用 JSON 数组中的元素替换集合，null 生成空集合
+// 解码失败时保留原集合
 func (s *HashSet[T]) UnmarshalJSON(data []byte) error {
 	values := make([]T, 0)
 	err := json.Unmarshal(data, &values)
 	if err != nil {
 		return err
 	}
-	if s.m == nil {
-		s.m = make(map[T]struct{}, len(values))
-	}
+	items := make(map[T]struct{}, len(values))
 	for _, value := range values {
-		s.m[value] = struct{}{}
+		items[value] = struct{}{}
 	}
+	s.m = items
 	return nil
 }

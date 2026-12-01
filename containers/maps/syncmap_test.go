@@ -43,6 +43,13 @@ func TestSyncMap_CompareAndDelete(t *testing.T) {
 	assert.True(t, m.CompareAndDelete("key", 1))
 	_, ok := m.Load("key")
 	assert.False(t, ok)
+
+	var slices SyncMap[int, []int]
+	slices.Store(1, []int{1})
+	assert.Panics(t, func() { slices.CompareAndDelete(1, []int{1}) })
+	stored, ok := slices.Load(1)
+	assert.True(t, ok)
+	assert.Equal(t, []int{1}, stored)
 }
 
 func TestSyncMap_CompareAndSwap(t *testing.T) {
@@ -56,6 +63,18 @@ func TestSyncMap_CompareAndSwap(t *testing.T) {
 	assert.True(t, m.CompareAndSwap("key", 1, 2))
 	value, _ = m.Load("key")
 	assert.Equal(t, 2, value)
+
+	var values SyncMap[int, any]
+	values.Store(1, 1)
+	assert.True(t, values.CompareAndSwap(1, 1, []int{2}))
+	assert.Panics(t, func() { values.CompareAndSwap(1, []int{2}, 3) })
+	stored, ok := values.Load(1)
+	assert.True(t, ok)
+	assert.Equal(t, any([]int{2}), stored)
+
+	var slices SyncMap[int, []int]
+	slices.Store(1, []int{1})
+	assert.Panics(t, func() { slices.CompareAndSwap(1, []int{1}, []int{2}) })
 }
 
 func TestSyncMap_Delete(t *testing.T) {

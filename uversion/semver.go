@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -155,9 +156,14 @@ func (v SemVer) Compare(other SemVer) int {
 }
 
 // IncrMajor increases major version.
+// It panics on uint64 overflow without changing the version.
 //
-// 添加主版本号.
+// 递增主版本号
+// uint64 溢出时 panic，版本保持不变
 func (v *SemVer) IncrMajor() {
+	if v.major == math.MaxUint64 {
+		panic("major version overflow")
+	}
 	v.major++
 	v.minor = 0
 	v.patch = 0
@@ -166,9 +172,14 @@ func (v *SemVer) IncrMajor() {
 }
 
 // IncrMinor increases minor version.
+// It panics on uint64 overflow without changing the version.
 //
-// 添加次版本号.
+// 递增次版本号
+// uint64 溢出时 panic，版本保持不变
 func (v *SemVer) IncrMinor() {
+	if v.minor == math.MaxUint64 {
+		panic("minor version overflow")
+	}
 	v.minor++
 	v.patch = 0
 	v.pre = ""
@@ -176,9 +187,14 @@ func (v *SemVer) IncrMinor() {
 }
 
 // IncrPatch increases patch version.
+// It panics on uint64 overflow without changing the version.
 //
-// 添加修订版本号.
+// 递增修订版本号
+// uint64 溢出时 panic，版本保持不变
 func (v *SemVer) IncrPatch() {
+	if v.patch == math.MaxUint64 {
+		panic("patch version overflow")
+	}
 	v.patch++
 	v.pre = ""
 	v.build = ""

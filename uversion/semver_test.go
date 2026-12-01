@@ -2,6 +2,7 @@ package uversion
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 
 	"go.icytown.com/utils/internal/assert"
@@ -131,6 +132,14 @@ func TestSemVer_IncrMajor(t *testing.T) {
 	v = MustParseSemVer("0.1.2-alpha")
 	v.IncrMajor()
 	assert.Equal(t, "1.0.0", v.String())
+
+	v = MustNewSemVer(math.MaxUint64-1, 1, 2, "alpha", "build")
+	v.IncrMajor()
+	assert.Equal(t, MustNewSemVer(math.MaxUint64, 0, 0, "", ""), v)
+	v = MustNewSemVer(math.MaxUint64, 1, 2, "alpha", "build")
+	before := v
+	assert.Panics(t, v.IncrMajor)
+	assert.Equal(t, before, v)
 }
 
 func TestSemVer_IncrMinor(t *testing.T) {
@@ -142,6 +151,14 @@ func TestSemVer_IncrMinor(t *testing.T) {
 	v = MustParseSemVer("0.1.2-alpha")
 	v.IncrMinor()
 	assert.Equal(t, "0.2.0", v.String())
+
+	v = MustNewSemVer(1, math.MaxUint64-1, 2, "alpha", "build")
+	v.IncrMinor()
+	assert.Equal(t, MustNewSemVer(1, math.MaxUint64, 0, "", ""), v)
+	v = MustNewSemVer(1, math.MaxUint64, 2, "alpha", "build")
+	before := v
+	assert.Panics(t, v.IncrMinor)
+	assert.Equal(t, before, v)
 }
 
 func TestSemVer_IncrPatch(t *testing.T) {
@@ -153,6 +170,14 @@ func TestSemVer_IncrPatch(t *testing.T) {
 	v = MustParseSemVer("0.1.2-alpha")
 	v.IncrPatch()
 	assert.Equal(t, "0.1.3", v.String())
+
+	v = MustNewSemVer(1, 2, math.MaxUint64-1, "alpha", "build")
+	v.IncrPatch()
+	assert.Equal(t, MustNewSemVer(1, 2, math.MaxUint64, "", ""), v)
+	v = MustNewSemVer(1, 2, math.MaxUint64, "alpha", "build")
+	before := v
+	assert.Panics(t, v.IncrPatch)
+	assert.Equal(t, before, v)
 }
 
 func TestSemVer_Major(t *testing.T) {

@@ -86,6 +86,19 @@ func TestHashSet_UnmarshalJSON(t *testing.T) {
 	err = json.Unmarshal([]byte(`[4,"invalid"]`), s)
 	assert.NotNil(t, err)
 	assert.ElementsMatch(t, []int{1, 2, 3}, s.Values())
+
+	err = json.Unmarshal([]byte(`[3,3]`), s)
+	assert.Nil(t, err)
+	assert.ElementsMatch(t, []int{3}, s.Values())
+
+	for _, empty := range []string{`[]`, `null`} {
+		s.Add(1)
+		err = json.Unmarshal([]byte(empty), s)
+		assert.Nil(t, err)
+		assert.Equal(t, 0, s.Len())
+		s.Add(2)
+		assert.True(t, s.Contains(2))
+	}
 }
 
 func TestHashSet_Values(t *testing.T) {
